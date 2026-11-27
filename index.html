@@ -151,6 +151,7 @@ import { PointerLockControls } from 'three/addons/controls/PointerLockControls.j
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
@@ -209,6 +210,100 @@ Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8 });
 scene.add(sun);
 
 // ---------- 材質 ----------
+// 真實材質貼圖：Poly Haven（polyhaven.com，CC0 公眾領域授權，可自由使用）放在 tex/ 資料夾
+//   white_oak_veneer：白橡木皮照片（櫃體木皮、地板木紋）＋ 法線 / 粗糙度；white_plaster_02：牆面批土細紋法線；rough_linen：沙發布紋法線
+// 貼圖比例：box() 依每個面的實際尺寸（公尺）重算 UV，貼圖不會被拉長或壓扁（之前每個面都塞一整張貼圖，小件被放大成一格一格，看起來像麥塊）
+const texLoader = new THREE.TextureLoader(), MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
+const CAN_TEX = location.protocol !== 'file:';                                       // 直接雙擊用 file:// 開：瀏覽器禁止把圖片當 WebGL 貼圖 → 不載入照片材質，改用程序木紋
+function texFile(name, uvM) {
+  if (!CAN_TEX) return null;
+  const t = texLoader.load('tex/' + name);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = MAX_ANISO; t.userData.uvM = uvM;
+  return t;
+}
+const OAK_NOR = texFile('white_oak_veneer_nor.jpg', 0.6), OAK_ROUGH = texFile('white_oak_veneer_rough.jpg', 0.6), PLASTER_NOR = texFile('white_plaster_02_nor.jpg', 1.2), LINEN_NOR = texFile('rough_linen_nor.jpg', 0.27);
+// 環境反射：金屬（不鏽鋼、鍍鉻）與水面需要「周圍環境」可以反射，沒有的話高金屬度會整片變黑。
+// 用 three.js 內建的 RoomEnvironment（程式產生的室內空間，不需下載）預先過濾成反射貼圖；強度對到室內牆面亮度（約 30 nit）
+const ENV_TEX = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(renderer), 0.04).texture, ENV_I = 40;
+// 不鏽鋼髮絲紋：程式產生的細長拉絲紋粗糙度貼圖（沿長邊方向），反光會拉成條狀，不再是一片均勻灰色
+const BRUSHED = (() => {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 512;
+  const g = c.getContext('2d'); g.fillStyle = 'rgb(200,200,200)'; g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 1400; i++) {
+    const y = Math.random() * 512, v = 150 + Math.random() * 105, len = 60 + Math.random() * 400, x = Math.random() * 512;
+    g.fillStyle = `rgba(${v},${v},${v},${0.25 + Math.random() * 0.35})`;
+    g.fillRect(x, y, len, 0.6 + Math.random() * 0.8); g.fillRect(x - 512, y, len, 0.6 + Math.random() * 0.8);
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = MAX_ANISO; t.userData.uvM = 0.25;
+  return t;
+})();
+const steelMat = (hex, rough = 0.3) => new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: 0.9, roughnessMap: BRUSHED });
+// 水：透明、極光滑，主要看得到的是燈光倒影與環境反射
+const waterMat = new THREE.MeshStandardMaterial({ color: 0xa8cfdc, roughness: 0.03, metalness: 0, transparent: true, opacity: 0.45, depthWrite: false });
+// 乳膠漆牆面：程序產生的淡淡深淺斑（滾筒刷痕、批土不均）+ 細微顆粒；無縫重複、一張 = 1.5m；file:// 也能用
+const WALL_TEX = (() => {
+  const S = 512, c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d'); g.fillStyle = '#f4f4f4'; g.fillRect(0, 0, S, S);
+  const blob = (n, r0, r1, rgb, a0) => {
+    for (let i = 0; i < n; i++) {
+      const x = Math.random() * S, y = Math.random() * S, r = r0 + Math.random() * (r1 - r0), a = Math.random() * a0;
+      for (const dx of [-S, 0, S]) for (const dy of [-S, 0, S]) {                       // 四周補畫：貼圖邊緣可無縫接
+        const gr = g.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, r);
+        gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(1, `rgba(${rgb},0)`);
+        g.fillStyle = gr; g.fillRect(x + dx - r, y + dy - r, r * 2, r * 2);
+      }
+    }
+  };
+  blob(60, 60, 160, '255,255,255', 0.25);                                              // 大片微亮
+  blob(70, 40, 130, '200,196,188', 0.05);                                             // 大片微暗（批土不均）
+  blob(260, 4, 14, '190,186,178', 0.035);                                              // 滾筒小斑
+  const d = g.getImageData(0, 0, S, S), p = d.data;
+  for (let i = 0; i < p.length; i += 4) { const n = (Math.random() - 0.5) * 4; p[i] += n; p[i + 1] += n; p[i + 2] += n; }   // 細顆粒
+  g.putImageData(d, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = MAX_ANISO; t.userData.uvM = 1.5;
+  return t;
+})();
+const WALL_NS = 0.4;                                                                   // 牆面批土紋起伏強度
+const oakImg = new Promise(res => { if (!CAN_TEX) return res(null); const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = 'tex/white_oak_veneer_diff.jpg'; });
+// 木皮照片重新調色：保留照片的木紋明暗，整體平均色調成指定顏色（contrast 調木紋明顯程度）
+function veneerTexture(hex, contrast = 1, fallback = null) {
+  const S = 1024, c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d'); g.fillStyle = hex; g.fillRect(0, 0, S, S);
+  if (fallback) fallback(g, S);                                                      // 先畫程序木紋：照片讀不到（例如直接用 file:// 開檔）時至少還有木紋
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = MAX_ANISO; t.userData.uvM = 0.6; t.userData.veneer = true;
+  oakImg.then(im => {
+    if (!im) return;
+    try {
+      const sc = document.createElement('canvas'); sc.width = sc.height = S;          // 在另一張畫布處理：讀不到像素時不會污染主貼圖
+      const sg = sc.getContext('2d'); sg.drawImage(im, 0, 0, S, S);
+      const d = sg.getImageData(0, 0, S, S), p = d.data, M = [0, 0, 0];
+      for (let i = 0; i < p.length; i += 4) { M[0] += p[i]; M[1] += p[i + 1]; M[2] += p[i + 2]; }
+      const n = p.length / 4, tg = [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16));   // 直接取 sRGB 數值（THREE.Color 會轉成線性色彩，顏色會變深）
+      for (let k = 0; k < 3; k++) M[k] /= n;
+      const lm = (M[0] + M[1] + M[2]) / 3;
+      for (let i = 0; i < p.length; i += 4) {
+        const l = (p[i] + p[i + 1] + p[i + 2]) / 3 - lm;                                // 只取明暗（木紋），顏色用目標色
+        for (let k = 0; k < 3; k++) p[i + k] = Math.max(0, Math.min(255, tg[k] + l * contrast * (0.6 + 0.4 * tg[k] / 255)));
+      }
+      g.putImageData(d, 0, 0); t.needsUpdate = true;
+    } catch (e) { /* file:// 開啟時讀不到像素：維持程序木紋 */ }
+  });
+  return t;
+}
+// box() 用：依面的實際尺寸重算 UV（S = 一張貼圖代表幾公尺）；木紋方向順著每個面的長邊，每塊板隨機錯開
+function worldUV(geo, w, h, d, S) {
+  const uv = geo.attributes.uv, dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+  for (let f = 0; f < 6; f++) {
+    const [a, b] = dims[f], ou = Math.random(), ov = Math.random(), swap = a > b;
+    for (let k = 0; k < 4; k++) {
+      const i = f * 4 + k, x = uv.getX(i), y = uv.getY(i);
+      if (swap) uv.setXY(i, y * b / S + ou, x * a / S + ov); else uv.setXY(i, x * a / S + ou, y * b / S + ov);
+    }
+  }
+}
+const uvScale = (m) => m && ((m.map && m.map.userData.uvM) || (m.normalMap && m.normalMap.userData.uvM) || (m.userData.uvM));
 // 超耐磨木地板：Order floor 赫卡奇柏橡-窄版 Khaki Oak 5966（單片 19.5 x 128.8cm，交錯貼）
 // canvas 程序產生，一張貼圖 = 2 片長 x 8 排寬 = 257.6cm x 156cm；每排端縫位置不同（交錯、錯開至少約 30cm，不做規則的 1/2 錯縫）
 const WOOD_TILE = { w: 2.576, d: 1.56 };
@@ -220,7 +315,7 @@ function makeWoodTexture() {
   const plankH = c.height / ROWS, pxPerCm = c.width / 257.6;
   const tones = ['#c4ae94', '#b9a389', '#cab59c', '#bfa98f', '#b39d85', '#c6b299', '#bba68f'];   // 卡其灰調淺橡木（取自產品照片）
   const offs = [0, 0.38, 0.77, 0.21, 0.6, 0.93, 0.47, 0.13];      // 各排端縫起點（單片長的比例），相鄰排錯開 >= 25%
-  let toneK = 0;
+  let toneK = 0; const planks = [];
   for (let i = 0; i < ROWS; i++) {
     const y = i * plankH, plankW = PL * pxPerCm;
     for (let x0 = offs[i] * plankW - plankW; x0 < c.width; x0 += plankW) {
@@ -250,8 +345,8 @@ function makeWoodTexture() {
         ctx.restore();
         ctx.fillStyle = 'rgba(95,75,55,.35)'; ctx.fillRect(sx + plankW - 2, y, 2, plankH);   // 端縫
       };
-      draw(x0);
-      if (x0 + plankW > c.width) draw(x0 - c.width);              // 跨過右緣的那片，左邊補上，貼圖才能無縫重複
+      draw(x0); planks.push([x0, y, plankW, plankH]);
+      if (x0 + plankW > c.width) { draw(x0 - c.width); planks.push([x0 - c.width, y, plankW, plankH]); }              // 跨過右緣的那片，左邊補上，貼圖才能無縫重複
     }
     ctx.fillStyle = 'rgba(95,75,55,.4)'; ctx.fillRect(0, y + plankH - 2, c.width, 2);       // 長邊縫
   }
@@ -259,6 +354,22 @@ function makeWoodTexture() {
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  // 疊上真實橡木紋（照片轉灰階、以中灰為基準，用 overlay 疊加）：每片取照片不同位置，木紋順著板長
+  oakImg.then(im => {
+    if (!im) return;
+    const gc = document.createElement('canvas'); gc.width = gc.height = 1024;
+    const gg = gc.getContext('2d'); gg.filter = 'grayscale(1) contrast(1.6) brightness(1.25)'; gg.drawImage(im, 0, 0, 1024, 1024);
+    try { gg.getImageData(0, 0, 1, 1); } catch (e) { return; }                        // file:// 開啟讀不到照片：不疊（疊了會讓地板貼圖無法上傳）
+    planks.forEach(([x, y, w, h]) => {
+      ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+      ctx.translate(x, y + h); ctx.rotate(-Math.PI / 2);                       // 照片木紋是直的，轉 90° 順著板長
+      ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = 0.55;
+      const sy = Math.random() * 1024, sx = Math.random() * (1024 - h * 0.7);
+      ctx.drawImage(gc, sx, 0, h * 0.7, 1024, 0, 0, h, w);
+      ctx.restore();
+    });
+    t.needsUpdate = true;
+  });
   return t;
 }
 const woodTexture = makeWoodTexture();
@@ -266,12 +377,12 @@ const woodTexture = makeWoodTexture();
 // 全室牆面 / 天花 / 包樑油漆：立邦 1501 白（接近 #F5F5F5，約 3~5% 灰度的中性白）
 const PAINT_1501 = 0xf5f5f5;
 const mat = {
-  rc:    new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 0.9 }),
-  light: new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 0.9 }),
-  wet:   new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 0.9 }),   // 浴室隔間牆：外側（客廳 / 走道面）同樣刷 1501，浴室內另貼磁磚
-  beam:  new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 0.9 }),
+  rc:    new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 0.9, map: WALL_TEX, normalMap: PLASTER_NOR, normalScale: new THREE.Vector2(WALL_NS, WALL_NS) }),
+  light: new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 0.9, map: WALL_TEX, normalMap: PLASTER_NOR, normalScale: new THREE.Vector2(WALL_NS, WALL_NS) }),
+  wet:   new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 0.9, map: WALL_TEX, normalMap: PLASTER_NOR, normalScale: new THREE.Vector2(WALL_NS, WALL_NS) }),   // 浴室隔間牆：外側（客廳 / 走道面）同樣刷 1501，浴室內另貼磁磚
+  beam:  new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 0.9, map: WALL_TEX, normalMap: PLASTER_NOR, normalScale: new THREE.Vector2(WALL_NS, WALL_NS) }),
   tile:  new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.5 }),
-  ceil:  new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 1, side: THREE.DoubleSide }),
+  ceil:  new THREE.MeshStandardMaterial({ color: PAINT_1501, roughness: 1, side: THREE.DoubleSide, map: WALL_TEX, normalMap: PLASTER_NOR, normalScale: new THREE.Vector2(WALL_NS * 0.6, WALL_NS * 0.6) }),
   glass: new THREE.MeshStandardMaterial({ color: 0x88c4ff, transparent: true, opacity: 0.25, roughness: 0.05 }),
   frame: new THREE.MeshStandardMaterial({ color: 0x333333 }),
   door:  new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }),
@@ -294,7 +405,9 @@ const solids = [];
 // 以平面圖 px 座標 (x1,y1)-(x2,y2) 與高度區間 z0~z1 (cm) 建立方塊
 function box(x1, y1, x2, y2, z0, z1, material, { collide = false, group = scene } = {}) {
   const w = px2m(Math.abs(x2 - x1)), d = px2m(Math.abs(y2 - y1)), h = cm2m(z1 - z0);
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  const geo = new THREE.BoxGeometry(w, h, d), S = uvScale(material);
+  if (S) worldUV(geo, w, h, d, S);
+  const m = new THREE.Mesh(geo, material);
   m.position.set(
     px2m((x1 + x2) / 2 - ORIGIN.x),
     cm2m(z0) + h / 2,
@@ -562,7 +675,7 @@ const cab = {
   oak:   new THREE.MeshStandardMaterial({ color: 0xdcc8a8, roughness: 0.7 }),
   white: new THREE.MeshStandardMaterial({ color: 0xf6f6f4, roughness: 0.35 }),
   top:   new THREE.MeshStandardMaterial({ color: 0xd4d6d8, roughness: 0.25, metalness: 0.3 }),
-  steel: new THREE.MeshStandardMaterial({ color: 0xc0c3c6, roughness: 0.25, metalness: 0.8 }),
+  steel: steelMat(0xc4c7ca, 0.3),
   black: new THREE.MeshStandardMaterial({ color: 0x1e1f22, roughness: 0.3 }),
   concrete: new THREE.MeshStandardMaterial({ map: makeConcreteTexture(), roughness: 0.8 }),
 };
@@ -571,23 +684,17 @@ const cab = {
 //   greige   ：客廳（玄關櫃、電視牆、展示櫃）與主臥衣櫃的門片 —— 霧面暖灰
 //   oakGrain ：客廳櫃體的框邊、開放格、櫃內 —— 淺橡木直紋
 //   paleGrain：主臥入口收納櫃、次臥全部櫃體、臥室櫃內 —— 洗白木直紋
-function makeGrainTexture(base, line, { n = 150, alpha = 0.16 } = {}) {
-  const c = document.createElement('canvas');
-  c.width = c.height = 512;
-  const g = c.getContext('2d');
-  g.fillStyle = base; g.fillRect(0, 0, 512, 512);
-  for (let k = 0; k < n; k++) {                                   // 直向細木紋：寬窄、深淺不一，略帶彎曲
-    g.strokeStyle = `rgba(${line},${(0.25 + Math.random() * 0.75) * alpha})`;
-    g.lineWidth = 0.6 + Math.random() * 2.2;
-    const x0 = Math.random() * 512, amp = Math.random() * 2.5, ph = Math.random() * 6;
-    g.beginPath(); g.moveTo(x0, 0);
-    for (let y = 0; y <= 512; y += 32) g.lineTo(x0 + Math.sin(y / 90 + ph) * amp, y);
-    g.stroke();
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
+function makeGrainTexture(base, line, { n = 150, alpha = 0.16 } = {}) {                // 白橡木皮照片（Poly Haven CC0）重新調色；alpha 越大木紋越明顯
+  return veneerTexture(base, 0.55 + alpha * 2.5, (g, S) => {                          // 備用：原本的程序直紋
+    for (let k = 0; k < n * 2; k++) {
+      g.strokeStyle = `rgba(${line},${(0.25 + Math.random() * 0.75) * alpha})`;
+      g.lineWidth = 1.2 + Math.random() * 4.4;
+      const x0 = Math.random() * S, amp = Math.random() * 5, ph = Math.random() * 6;
+      g.beginPath(); g.moveTo(x0, 0);
+      for (let y = 0; y <= S; y += 64) g.lineTo(x0 + Math.sin(y / 180 * Math.PI * 2 / 3.5 + ph) * amp, y);
+      g.stroke();
+    }
+  });
 }
 cab.greige = new THREE.MeshStandardMaterial({ color: 0xc9c4b8, roughness: 0.7 });
 cab.oakGrain = new THREE.MeshStandardMaterial({ map: makeGrainTexture('#d9c4a0', '140,108,70', { n: 140, alpha: 0.18 }), roughness: 0.6 });   // 與主臥 MODO 收納櫃同色（原木色白橡木）
@@ -702,7 +809,7 @@ function liftLid(x1, y1, x2, y2, z0, z1, material, { angle = 78, group = scene }
 }
 // 櫃體內部：背板 + 側板 + 頂底板 + 層板 + 立隔板。face = 開口方向 'x+' | 'x-' | 'y+' | 'y-'
 // shelves：層板高度 z（或 [z, a, b] 只做門寬方向 a~b 這段）；dividers：立隔板位置（或 [pos, z0, z1]）
-function carcass(x1, y1, x2, y2, z0, z1, shell, { face, inner = cab.inner, shelves = [], dividers = [], T = 1.8, group = scene } = {}) {
+function carcass(x1, y1, x2, y2, z0, z1, shell, { face, inner = cab.inner, shelves = [], dividers = [], topCut = null, T = 1.8, group = scene } = {}) {
   const t = T / CM_PER_PX, o = { group }, alongY = face[0] === 'x';
   if (face === 'x+') box(x1, y1, x1 + t, y2, z0, z1, inner, o);
   else if (face === 'x-') box(x2 - t, y1, x2, y2, z0, z1, inner, o);
@@ -710,15 +817,22 @@ function carcass(x1, y1, x2, y2, z0, z1, shell, { face, inner = cab.inner, shelv
   else box(x1, y2 - t, x2, y2, z0, z1, inner, o);
   if (alongY) { box(x1, y1, x2, y1 + t, z0, z1, shell, o); box(x1, y2 - t, x2, y2, z0, z1, shell, o); }
   else { box(x1, y1, x1 + t, y2, z0, z1, shell, o); box(x2 - t, y1, x2, y2, z0, z1, shell, o); }
-  box(x1, y1, x2, y2, z0, z0 + T, shell, o);
-  box(x1, y1, x2, y2, z1 - T, z1, shell, o);
+  // 頂 / 底板、層板、立板都夾在兩側板與背板之間（不與側板外面重疊，避免兩個面疊在同一平面閃爍、從外面看到層板線）
+  const e = 0.02 / CM_PER_PX;                                                         // 0.2mm 退縮
+  const X1 = face === 'x+' ? x1 + t : x1, X2 = face === 'x-' ? x2 - t : x2, Y1 = face === 'y+' ? y1 + t : y1, Y2 = face === 'y-' ? y2 - t : y2;
+  const [i1, i2] = alongY ? [y1 + t + e, y2 - t - e] : [x1 + t + e, x2 - t - e];
+  const slab = (za, zb, a = i1, b = i2) => alongY ? box(X1 + e, Math.max(a, i1), X2 - e, Math.min(b, i2), za, zb, inner === shell ? shell : za === z0 || zb === z1 ? shell : inner, o)
+                                                   : box(Math.max(a, i1), Y1 + e, Math.min(b, i2), Y2 - e, za, zb, inner === shell ? shell : za === z0 || zb === z1 ? shell : inner, o);
+  slab(z0, z0 + T);
+  if (topCut) { slab(z1 - T, z1, i1, topCut[0]); slab(z1 - T, z1, topCut[1], i2); } else slab(z1 - T, z1);   // topCut：頂板挖開口（水槽）
   shelves.forEach(sh => {
     const [z, a, b] = Array.isArray(sh) ? sh : [sh];
-    if (alongY) box(x1, a ?? y1, x2, b ?? y2, z, z + T, inner, o); else box(a ?? x1, y1, b ?? x2, y2, z, z + T, inner, o);
+    slab(z, z + T, a ?? i1, b ?? i2);
   });
   dividers.forEach(dv => {
     const [p, za, zb] = Array.isArray(dv) ? dv : [dv];
-    if (alongY) box(x1, p - t / 2, x2, p + t / 2, za ?? z0, zb ?? z1, inner, o); else box(p - t / 2, y1, p + t / 2, y2, za ?? z0, zb ?? z1, inner, o);
+    if (alongY) box(X1 + e, p - t / 2, X2 - e, p + t / 2, (za ?? z0) + (za == null ? T : 0), (zb ?? z1) - (zb == null ? T : 0), inner, o);
+    else box(p - t / 2, Y1 + e, p + t / 2, Y2 - e, (za ?? z0) + (za == null ? T : 0), (zb ?? z1) - (zb == null ? T : 0), inner, o);
   });
 }
 
@@ -1083,7 +1197,7 @@ setShowcase(showcaseMode);
   box(X(60), WALL_Y, X(295), fy(55), 0, 8, cab.gray);                                  // 內縮踢腳
   // 下櫃櫃體（白色內裝）：水槽兩門（不放隔板，留給水管）→ 單門（中間 1 層活動隔板，依 B8 現場照片）→ 三抽（深灰鋼抽，第一層附餐具分隔盤）
   solids.push([X(60), WALL_Y, X(295), fy(58)]);
-  carcass(X(60), WALL_Y, X(295), fy(58), 8, 85, cab.concrete, { face: 'y+', inner: cab.white, dividers: [X(160), X(220)] });
+  carcass(X(60), WALL_Y, X(295), fy(58), 8, 85, cab.concrete, { face: 'y+', inner: cab.white, dividers: [X(160), X(220)], topCut: [X(68), X(152)] });   // 頂板挖掉水槽開口
   box(X(110) - cm2px(2), fy(53), X(110) + cm2px(2), fy(58), 8, 85, cab.white);               // 水槽櫃中間門檔立柱（只在前緣，裡面打通）
   hingeDoor(X(60) + G, fy(58), X(110) - G, fy(60), 8.2, 84.8, cab.concrete, { hinge: 'min', out: 1 });
   hingeDoor(X(110) + G, fy(58), X(160) - G, fy(60), 8.2, 84.8, cab.concrete, { hinge: 'max', out: 1 });
@@ -1108,12 +1222,13 @@ setShowcase(showcaseMode);
   box(sx1, WALL_Y, sx2, sy1, 85, 89, cab.white);
   box(sx1, sy2, sx2, fy(61.5), 85, 89, cab.white);
   {
-    const sink = new THREE.MeshStandardMaterial({ color: 0xb4b8bc, roughness: 0.35, metalness: 0.6 }), w = cm2px(0.8);
+    const sink = steelMat(0xb8bcc0, 0.55), w = cm2px(0.8);
     const pipe = new THREE.MeshStandardMaterial({ color: 0xd8dadc, roughness: 0.5 }), cy = (sy1 + sy2) / 2;
     box(sx1, sy1, sx2, sy2, SB, SB + 0.8, sink);                                            // 槽底
     box(sx1, sy1, sx1 + w, sy2, SB, 89, sink); box(sx2 - w, sy1, sx2, sy2, SB, 89, sink);   // 槽壁
     box(sx1, sy1, sx2, sy1 + w, SB, 89, sink); box(sx1, sy2 - w, sx2, sy2, SB, 89, sink);
     cyl(sc, cy, 4.5, SB + 0.8, SB + 1, cab.steel);                                           // 排水口
+    box(sx1 + w, sy1 + w, sx2 - w, sy2 - w, SB + 0.8, SB + 1.6, waterMat);                // 槽底一層淺水
     // 槽下：排水管（不鏽鋼提籠 → 存水彎接到牆）、進水軟管
     cyl(sc, cy, 3.8, SB - 12, SB, cab.steel);
     cyl(sc, cy, 2, 22, SB - 12, pipe);
@@ -1547,7 +1662,7 @@ function dishwasher(x, y, rotY, panel, { depth = 58 } = {}) {
   root.position.set(px2m(x - ORIGIN.x), 0, px2m(y - ORIGIN.y));
   root.rotation.y = rotY;
   scene.add(root);
-  const steel = new THREE.MeshStandardMaterial({ color: 0xc6cacd, roughness: 0.32, metalness: 0.55 });
+  const steel = steelMat(0xc6cacd, 0.35);
   const dark = new THREE.MeshStandardMaterial({ color: 0x2e3135, roughness: 0.45 });
   const L = (u1, u2, v1, v2, z0, z1, m, parent = root, p = [0, 0, 0]) => {
     const g = new THREE.Mesh(new THREE.BoxGeometry(cm2m(u2 - u1), cm2m(z1 - z0), cm2m(v2 - v1)), m);
@@ -1628,7 +1743,8 @@ function softBox(x1, y1, x2, y2, z0, z1, rCm, material, { collide = false } = {}
 // 沙發：淺駝棕科技貓抓布，雙模組拼接 3 人座（依型錄）：總寬 212、總深 112、總高 83、
 //       含扶手座位寬 106（每模組）、座高 43、腳高 4cm。靠 J5 下方牆、中心對齊電視，面向電視牆
 const SOFA = { cx: tvCx, back: 527 - cm2px(2), w: 212, d: 112 };
-const fabric = (hex) => new THREE.MeshStandardMaterial({ map: makeConcreteTexture(), color: hex, roughness: 0.95 }); // 斑駁紋模擬貓抓布
+const FABRIC_NOR = LINEN_NOR && LINEN_NOR.clone(); if (FABRIC_NOR) { FABRIC_NOR.userData = {}; FABRIC_NOR.repeat.set(5, 5); }   // 沙發是圓角幾何（每面 UV 0~1），直接重複 5 次 ≈ 每格 20cm
+const fabric = (hex) => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.95, normalMap: FABRIC_NOR, normalScale: new THREE.Vector2(0.9, 0.9) });   // 織布紋（Poly Haven rough_linen 法線）
 const camel = fabric(0xa8845f);                                                   // 型錄淺駝棕，室內暖光下會再偏暖，底色刻意降低飽和
 const camelDark = fabric(0x8f7050);
 const __mSofa = itemMark();
@@ -2540,7 +2656,7 @@ const hallDL1 = group3(() => {
   box(B.x1, B.y1, B.x2, B.y2, CH, CEIL_H, mat.ceil, { group: ceilingGroup });             // 平頂天花
 
   const ceramic = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.15 });
-  const chrome = new THREE.MeshStandardMaterial({ color: 0xdfe3e6, roughness: 0.2, metalness: 0.25 });   // 鍍鉻五金（場景無環境反射貼圖，高金屬度會變黑，改用亮銀色近似）
+  const chrome = new THREE.MeshStandardMaterial({ color: 0xe4e7ea, roughness: 0.1, metalness: 0.95 });   // 鍍鉻五金（有環境反射後可用真實的高金屬度）
 
   // 壁掛浴櫃（白色，寬 60、深 45、離地 32cm，雙門）+ 人造石檯面 + 檯面盆 + 龍頭 + 鏡櫃（厚 10cm）
   {
@@ -2602,8 +2718,10 @@ const hallDL1 = group3(() => {
     }
     // 3. 便座開口（掀蓋後看得到）
     const bowlGeo = new THREE.ShapeGeometry(plan(cm2m(27), cm2m(13), cm2m(8)), 32); bowlGeo.rotateX(-Math.PI / 2);
-    const bowl = new THREE.Mesh(bowlGeo, new THREE.MeshStandardMaterial({ color: 0x5f6a70, roughness: 0.1 }));
-    bowl.position.set(X0 + cm2m(37), cm2m(38.05), Z0); scene.add(bowl);
+    const bowl = new THREE.Mesh(bowlGeo, new THREE.MeshStandardMaterial({ color: 0xd2d5d6, roughness: 0.1 }));
+    bowl.position.set(X0 + cm2m(37), cm2m(38.3), Z0); scene.add(bowl);
+    const poolGeo = new THREE.ShapeGeometry(plan(cm2m(15), cm2m(8), cm2m(3)), 32); poolGeo.rotateX(-Math.PI / 2);   // 便器內的水（存水面）
+    const pool = new THREE.Mesh(poolGeo, new THREE.MeshStandardMaterial({ color: 0x8aa3ad, roughness: 0.02 })); pool.position.set(X0 + cm2m(46), cm2m(38.4), Z0); scene.add(pool);
     const ringShape = plan(cm2m(46), W2 - 0.015, cm2m(14));                                // 便座圈（中間挖空露出便器開口）
     { const hole = new THREE.Path(), a = cm2m(13), L = cm2m(27), w = cm2m(13), st = cm2m(8);
       hole.moveTo(a, -w); hole.lineTo(a + st, -w); hole.absellipse(a + st, 0, L - st, w, -Math.PI / 2, Math.PI / 2, false); hole.lineTo(a, w); hole.closePath();
@@ -2875,6 +2993,17 @@ function roomAt(p) {
   return ROOMS.find(r => r.rects.some(([x1, y1, x2, y2]) => x >= x1 && x <= x2 && y >= y1 && y <= y2));
 }
 let luxT = 1;
+// 眼睛適應（自動曝光）：人眼會依所在空間的亮度調整敏感度，同樣是白牆，200 lx 的臥室看起來也是白的，不會像相機固定曝光那樣偏灰。
+// 依目前房間的估計平均照度調整曝光：k = (500 / 平均 lx)^0.5，限制在 1~2 倍；只補一半（開根號），照度不足的房間仍看得出比較暗。
+// 轉換時約 0.8 秒漸變，走進不同亮度的房間會有適應的過程
+const ADAPT_REF = 500, ADAPT_POW = 0.5;
+let adaptK = 1;
+function adaptEye(dt) {
+  const r = mode === 'walk' ? roomAt(camera.position) : null;
+  const target = r ? THREE.MathUtils.clamp(Math.pow(ADAPT_REF / Math.max(r.avg, 1), ADAPT_POW), 1, 2) : 1;
+  adaptK += (target - adaptK) * (1 - Math.exp(-Math.min(dt, 0.1) / 0.8));
+  renderer.toneMappingExposure = 1.1 / 118 * EXPOSURES[exposureIdx].k * adaptK;
+}
 function updateLux(dt) {
   luxT += dt;
   if (luxT < 0.4) return;
@@ -2884,6 +3013,19 @@ function updateLux(dt) {
   const v = Math.round(r.avg), tag = v < r.rec[0] ? '偏暗' : v > r.rec[1] * 1.5 ? '偏亮' : '足夠';
   luxText.textContent = `${r.name}：估計平均 ${v} lx（建議 ${r.rec[0]}~${r.rec[1]}，${tag}）`;
 }
+
+// 金屬、水面、亮面陶瓷加上環境反射
+scene.traverse(o => {
+  const m = o.material;
+  if (!m || Array.isArray(m) || !m.isMeshStandardMaterial || m.envMap) return;
+  if (m.metalness >= 0.25 || m === waterMat || m.roughness <= 0.05) { m.envMap = ENV_TEX; m.envMapIntensity = ENV_I * (m.metalness >= 0.25 ? 1 : 0.5); m.needsUpdate = true; }
+});
+// 木皮材質補上真實木紋法線 + 粗糙度（同一張橡木照片的 PBR 貼圖），光線掠過時有細微的木紋起伏
+scene.traverse(o => {
+  const m = o.material;
+  if (!m || Array.isArray(m) || !m.map || !m.map.userData.veneer || m.normalMap) return;
+  m.normalMap = OAK_NOR; m.normalScale = new THREE.Vector2(0.4, 0.4); m.roughnessMap = OAK_ROUGH; m.needsUpdate = true;
+});
 
 // ---------- 控制：漫遊 / 俯瞰 ----------
 // 視角高度：身高 172cm 的人，眼高約 161cm；坐下（座高 45cm 的椅子 / 沙發）約 121cm、蹲下約 100cm、躺下（床面 48cm 上）約 56cm
@@ -3034,7 +3176,6 @@ const btnBright = document.getElementById('btnBright');
 btnBright.onclick = (e) => {
   e.stopPropagation();
   exposureIdx = (exposureIdx + 1) % EXPOSURES.length;
-  renderer.toneMappingExposure = 1.1 / 118 * EXPOSURES[exposureIdx].k;
   btnBright.textContent = `曝光：${EXPOSURES[exposureIdx].name}`;
 };
 let woodIdx = 0;
@@ -3871,6 +4012,7 @@ function tick() {
   });
   if (moving) renderer.shadowMap.needsUpdate = true;
   updateLux(dt);
+  adaptEye(dt);
   if (mode === 'walk' && (walk.isLocked || IS_TOUCH)) {
     const speed = (keys.ShiftLeft || keys.ShiftRight ? 3.2 : 1.6) * dt;
     camera.getWorldDirection(fwd);
