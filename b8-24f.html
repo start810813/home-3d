@@ -144,6 +144,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 
 // 觸控裝置（手機 / 平板）：改用虛擬搖桿 + 拖曳轉視角，解析度上限降低以維持流暢
@@ -1236,33 +1237,160 @@ const tvCx = (TVC.x1 + TVC.x2) / 2;
   scene.add(screen);
 }
 
-// 2. 沙發：IKEA UPPÅKRA 3 人座（兩個 1.5 人座模組並排），依搜尋到的規格：每模組寬 110、深 107、高 95、座高 46、座深 93；
-//    外觀依使用者提供的商品圖：低薄扶手、厚座墊、兩顆靠背墊 + 兩端抱枕、金屬細腳、橄欖卡其布。
+// 2. 沙發：GALLERY 家樂麗 波特羅 Botero 義式機能沙發 2.5 人座（型號 AA-HTG023A-43）：寬 194、深 112~124（滑動靠背）、高 88、座高 40
+//    外觀依商品圖：圓胖厚扶手（前緣大圓角）、底座下緣中段往上拱的豆形座體、座面與兩顆靠背墊都有拉扣（鈕扣凹點）；
+//    布料「動物友善布料 PEY/BLJ/PAC」（類麂皮微絨布），色號 NPU605D WARM BROWN（暖杏棕）；樺木框 + 雞翅木腳座（深色小腳，幾乎被座體擋住）
 //    緊貼短隔間東側（x 248 起），背面在 y 387，面向電視
-const SOFA = { x0: 248, back: 387, w: 220, d: 107, seat: 46 };
+const SOFA = { x0: 248, back: 387, w: 194, d: 112, seat: 40 };
 SOFA.front = SOFA.back - cm2px(SOFA.d);
 const __mSofa = itemMark();
 {
-  const body = fabric(0x8e8b78), cushion = fabric(0x98947f), chrome = new THREE.MeshStandardMaterial({ color: 0xc9ccd0, roughness: 0.3, metalness: 0.3 });
-  const x0 = SOFA.x0, x1 = x0 + cm2px(SOFA.w), yb = SOFA.back, yf = SOFA.front, modW = cm2px(110), seam = cm2px(0.6);
-  const LEG = 13, BASE = 30, ARM_W = 12, ARM_H = 60, BACK_T = 14;
+  // 布料：動物友善布（PEY/BLJ/PAC，官網面料特寫）＝ 類麂皮的微絨布：表面有細碎不規則的皮革狀紋路、霧面、斜看泛柔光
+  //   用程式產生的「麂皮斑紋」凹凸貼圖（大小不一的細碎斑塊）+ 極淡的色差，取代平織布紋
+  const SUEDE = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 512; const g = c.getContext('2d');
+    g.fillStyle = 'rgb(128,128,128)'; g.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 9000; i++) {                                                              // 細碎斑塊（左右上下無縫：畫在四個位移位置）
+      const x = Math.random() * 512, y = Math.random() * 512, r = 1.5 + Math.random() ** 2 * 7, v = 128 + (Math.random() - 0.5) * 70;
+      g.fillStyle = `rgba(${v},${v},${v},0.35)`;
+      for (const [dx, dy] of [[0, 0], [-512, 0], [0, -512], [-512, -512]]) { g.beginPath(); g.ellipse(x + dx, y + dy, r, r * (0.5 + Math.random() * 0.6), Math.random() * 3, 0, 7); g.fill(); }
+    }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(4, 4); t.anisotropy = MAX_ANISO;
+    return t;
+  })();
+  const petFabric = (hex) => new THREE.MeshPhysicalMaterial({ color: hex, roughness: 0.92, sheen: 0.9, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xf0dcd0), bumpMap: SUEDE, bumpScale: 0.35 });
+  const body = petFabric(0xc6a294), cushion = petFabric(0xcca89a);
+  const black = new THREE.MeshStandardMaterial({ color: 0x1d1d1f, roughness: 0.45, metalness: 0.3 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x3a2a20, roughness: 0.6 });                   // 雞翅木腳座
+  // 軟包曲面：細分方塊 → 投影成圓角體（半徑 r）→ 面中央往外鼓（bulge，枕頭感）→ 自訂變形（豆形底、扶手前緣內收、拉扣凹陷）
+  // 單位 cm，回傳以中心為原點、單位公尺的幾何；頂點合併後重算法線，整顆是一個平滑連續的曲面（不是方塊拼接）
+  const C = 0.01;
+  function puffy(w, h, d, r, { bulge = 0, deform = null, step = 1.6 } = {}) {
+    const g = new THREE.BoxGeometry(w, h, d, Math.ceil(w / step), Math.ceil(h / step), Math.ceil(d / step));
+    g.deleteAttribute('normal'); g.deleteAttribute('uv');
+    const m = mergeVertices(g), p = m.attributes.position, e = [w / 2 - r, h / 2 - r, d / 2 - r];
+    const v = new THREE.Vector3(), q = new THREE.Vector3(), n = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i);
+      q.set(THREE.MathUtils.clamp(v.x, -e[0], e[0]), THREE.MathUtils.clamp(v.y, -e[1], e[1]), THREE.MathUtils.clamp(v.z, -e[2], e[2]));
+      n.subVectors(v, q).normalize();
+      v.copy(q).addScaledVector(n, r);
+      if (bulge) {                                                                         // 面中央鼓起、往邊緣收（兩個面內方向的拋物線相乘）
+        const f = [0, 1, 2].reduce((a, k) => a * (e[k] <= 0 ? 1 : 1 - (q.getComponent(k) / e[k]) ** 2 * (1 - n.getComponent(k) ** 2)), 1);   // 沿法線方向的軸不收（連續，不會在邊上出現凹痕）
+        v.addScaledVector(n, bulge * f);
+      }
+      if (deform) deform(v, n, q, e);
+      p.setXYZ(i, v.x * C, v.y * C, v.z * C);
+    }
+    m.computeVertexNormals();
+    // UV：依法線主軸做方塊投影（公尺），布紋貼圖每格約 12cm
+    const nr = m.attributes.normal, uv = new Float32Array(p.count * 2);
+    for (let i = 0; i < p.count; i++) {
+      const ax = Math.abs(nr.getX(i)), ay = Math.abs(nr.getY(i)), az = Math.abs(nr.getZ(i)), x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const [a, b] = ax >= ay && ax >= az ? [z, y] : ay >= az ? [x, z] : [x, y];
+      uv[i * 2] = a; uv[i * 2 + 1] = b;
+    }
+    m.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    return m;
+  }
+  // 拉扣凹陷：在某個面上的點（面內座標 a, b），沿法線往內壓，高斯分布（中心深 depth、半徑約 sigma）
+  const dimples = (pts, depth, sigma) => (v, n, axisA, axisB, faceTest) => {
+    if (!faceTest(n)) return;
+    let k = 0;
+    pts.forEach(([a, b]) => { const da = v.getComponent(axisA) - a, db = v.getComponent(axisB) - b; k += Math.exp(-(da * da + db * db) / (2 * sigma * sigma)); });
+    v.addScaledVector(n, -depth * Math.min(k, 1.2));
+  };
+  const smooth = (t) => { t = THREE.MathUtils.clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+
+  const x0 = SOFA.x0, x1 = x0 + cm2px(SOFA.w), yb = SOFA.back, yf = SOFA.front;
   solids.push(Object.assign([x0, yf, x1, yb], { seat: true, top: SOFA.seat }));
-  [0, 1].forEach(i => {
-    const a = x0 + i * modW + (i ? seam / 2 : 0), b = x0 + (i + 1) * modW - (i ? 0 : seam / 2);
-    const left = i === 0, sa = left ? a + cm2px(ARM_W) : a, sb = left ? b : b - cm2px(ARM_W);
-    [[a + cm2px(5), yf + cm2px(6)], [b - cm2px(7), yf + cm2px(6)], [a + cm2px(5), yb - cm2px(8)], [b - cm2px(7), yb - cm2px(8)]]
-      .forEach(([lx, ly]) => cyl(lx + cm2px(1), ly + cm2px(1), 1.4, 0, LEG, chrome));                // 金屬細腳
-    softBox(a, yf + cm2px(1), b, yb, LEG, BASE, 2, body);                                             // 底座
-    softBox(sa, yf, sb, yb - cm2px(BACK_T), BASE, SOFA.seat, 6, cushion);                             // 座墊（深 93）
-    softBox(sa, yb - cm2px(BACK_T), sb, yb, BASE, 62, 4, body);                                       // 低背框
-    const bc = softBox(sa + cm2px(4), yb - cm2px(BACK_T + 20), sb - cm2px(4), yb - cm2px(BACK_T - 2), SOFA.seat, 95, 9, cushion);   // 靠背墊
-    bc.rotation.x = -0.16;
-    const ax1 = left ? a : b - cm2px(ARM_W), ax2 = left ? a + cm2px(ARM_W) : b;
-    softBox(ax1, yf, ax2, yb, LEG, ARM_H, 4, body);                                                   // 低薄扶手
-    const px = left ? sa + cm2px(24) : sb - cm2px(24);                                               // 抱枕（靠扶手、斜靠）
-    const pl = softBox(px - cm2px(22), yb - cm2px(BACK_T + 34), px + cm2px(22), yb - cm2px(BACK_T + 20), SOFA.seat, SOFA.seat + 44, 8, cushion);
-    pl.rotation.x = -0.25; pl.rotation.y = left ? 0.35 : -0.35;
-  });
+  // 整組本地座標（cm）：x 往東（中心 0）、y 往上、z 往南（背面 0，正面 -112）
+  const G = new THREE.Group(); G.position.set(px2m((x0 + x1) / 2 - ORIGIN.x), 0, px2m(yb - ORIGIN.y)); scene.add(G);
+  const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x * C, y * C, z * C); m.castShadow = m.receiveShadow = true; G.add(m); return m; };
+  const W = SOFA.w, D = SOFA.d, AW = 22, IW = W - 2 * AW + 6;                                       // 扶手薄板寬 22；座體左右各塞進扶手 3cm
+  // 線段距離（拉扣之間的布折用）
+  const segDist = (px, pz, [ax, az], [bx, bz]) => { const dx = bx - ax, dz = bz - az, t = THREE.MathUtils.clamp(((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz), 0, 1); return Math.hypot(px - ax - t * dx, pz - az - t * dz); };
+
+  // 1. 座體：一整顆圓鼓的座（座面 + 前緣大圓弧一體），寬 156、高 5~40
+  //    · 平面：正面是左右兩個圓鼓（腎形），中間一道往內凹的縱向凹線
+  //    · 底部中段往上拱（兩端貼地、中間離地 8cm）
+  //    · 座面：方格拉扣（4 排 x 7 列，凹點之間有十字布折相連，格子鼓起），中線一道分座凹線
+  {
+    const h = 35, d = D - 10, cy = 5 + h / 2, cz = -10 - d / 2, hw = IW / 2;
+    // 拉扣：座面範圍 z（本地）約 -d/2+8 ~ +d/2-26（後段被靠背墊壓住）
+    // 官網特寫：座面是一格格鼓起的方枕，拉扣在格線交叉點，凹點往四個方向拉出十字布折（格線）
+    const rows = [-40, -24, -8, 8], cols = [-66, -44, -22, 0, 22, 44, 66], tufts = [], segs = [];
+    rows.forEach((z, i) => cols.forEach((x, j) => {
+      tufts.push([x, z]);
+      if (j + 1 < cols.length) segs.push([[x, z], [cols[j + 1], z]]);
+      if (i + 1 < rows.length) segs.push([[x, z], [x, rows[i + 1]]]);
+    }));
+    [[-12, 0], [0, -12]].forEach(([dx, dz]) => cols.forEach(x => { if (!dx) segs.push([[x, rows[0]], [x, rows[0] - 12]]); }));   // 最前排往前緣再拉一小段
+    const geo = puffy(IW, h, d, 16, { bulge: 1.5, step: 1.4, deform: (v, n) => {
+      const u = v.x / hw, k = Math.max(0, 1 - u * u);
+      const lobe = Math.max(0, 1 - ((Math.abs(u) - 0.5) / 0.5) ** 2);                              // 左右兩個圓鼓（中間與兩端為 0）
+      const frontW = smooth((-v.z - d / 2 + 22) / 22);
+      v.z -= 5 * lobe * frontW;                                                                     // 正面腎形
+      v.y += 8 * k * (1 - smooth((v.y + h / 2) / 18));                                              // 底部拱起
+      if (n.y > 0.55) {                                                                             // 座面
+        const w = smooth((n.y - 0.55) / 0.3);
+        let t = 0; tufts.forEach(([tx, tz]) => { t += Math.exp(-((v.x - tx) ** 2 + (v.z - tz) ** 2) / (2 * 2.2 * 2.2)); });
+        let c = 0; segs.forEach(([A, B]) => { c = Math.max(c, Math.exp(-(segDist(v.x, v.z, A, B) ** 2) / (2 * 1.1 * 1.1))); });
+        const mid = Math.exp(-(v.x * v.x) / (2 * 1.2 * 1.2)) * smooth((v.z + d / 2) / 10);         // 中央分座線
+        v.y -= w * (1.8 * Math.min(t, 1) + 1.1 * c + 0.9 * mid);
+      }
+      if (n.z < -0.4 && Math.abs(u) < 0.2) v.z += 1.2 * Math.exp(-(v.x * v.x) / (2 * 3 * 3));       // 正面中央縱向凹線
+    } });
+    add(geo, body, 0, cy, cz);
+  }
+  // 2. 背框（矮，被靠背墊擋住大半）
+  add(puffy(IW - 4, 40, 22, 10), body, 0, 5 + 20, -11);                                         // 頂高 45：靠背後躺時從上方翻過
+  // 3. 扶手：薄板（寬 22），側面輪廓 = 圓角矩形：前上角大圓弧 R28、前下角 R14、後側 R10，四周邊緣再倒 9cm 圓（ExtrudeGeometry 斜角）
+  {
+    const H = 60, L = D - 6, y0 = 3, bev = 9, rFT = 28, rFB = 14, rB = 10;
+    const sh = new THREE.Shape();                                                                   // 形狀座標：x = 往前距離（0 = 背面），y = 高度
+    const L2 = L - bev * 2, H2 = H - bev * 2;                                                       // 斜角會往外長 bev，輪廓先內縮
+    const r1 = rFT - bev, r2 = rFB - bev, r3 = Math.max(rB - bev, 0.5);
+    sh.moveTo(r3, 0); sh.lineTo(L2 - r2, 0); sh.quadraticCurveTo(L2, 0, L2, r2);
+    sh.lineTo(L2, H2 - r1); sh.bezierCurveTo(L2, H2 - r1 * 0.45, L2 - r1 * 0.45, H2, L2 - r1, H2);
+    sh.lineTo(r3, H2); sh.quadraticCurveTo(0, H2, 0, H2 - r3); sh.lineTo(0, r3); sh.quadraticCurveTo(0, 0, r3, 0);
+    const g = new THREE.ExtrudeGeometry(sh, { depth: AW - bev * 2, bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 10, curveSegments: 28 });
+    g.scale(C, C, C); g.translate(0, bev * C, -(AW / 2 - bev) * C);                                // 形狀 (前, 高, 寬) → 置中寬度
+    g.rotateY(Math.PI / 2);                                                                         // 形狀 x（往前）→ 本地 -z
+    const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * C, uv.getY(i) * C);
+    [-1, 1].forEach(sd => add(g, body, sd * (W / 2 - AW / 2), y0, -bev));
+    // 扶手外側前下方的品牌小圓牌（金屬鈕，直徑 2.5cm）
+    const badgeMat = new THREE.MeshStandardMaterial({ color: 0xd9cdb4, roughness: 0.3, metalness: 0.6 });
+    [-1, 1].forEach(sd => { const b = add(new THREE.CylinderGeometry(1.25 * C, 1.25 * C, 0.4 * C, 20).rotateZ(Math.PI / 2), badgeMat, sd * (W / 2 + 0.1), y0 + 9, -L + 8); });
+    // 雞翅木小腳（扶手下方前後各一）
+    [-1, 1].forEach(sd => [-16, -L + 14].forEach(z => add(new THREE.BoxGeometry(5 * C, 3.5 * C, 5 * C), wood, sd * (W / 2 - AW / 2), 1.75, z)));
+  }
+  // 4. 靠背墊兩顆：方正的蓬鬆枕（寬 74、高 50、厚 20，圓角 9、正面鼓），上方一道橫向壓線（線上 2 個淺扣）
+  //    滑動靠背（官網「椅背調動拉把」「調動機關」）：每顆各自可調，點靠背墊切換
+  //      靠後（預設）：往後仰約 10°，座深最深
+  //      往前：整顆靠背往前移 30cm（角度不變），過程中五金連桿先把靠背抬起、到位再放下（弧線軌跡）
+  //    靠背底部後緣有黑色鋼製調動支架（往前時從後面看得到），正面底部有布拉把
+  {
+    const bw = 74, bh = 50, bt = 20;
+    const geo = puffy(bw, bh, bt, 9, { bulge: 3.5, deform: (v, n) => {
+      if (n.z > -0.5) return;
+      const w = smooth((-n.z - 0.5) / 0.3), gy = bh / 2 - 14, ex = Math.max(0, 1 - (v.x / (bw / 2 - 6)) ** 8);
+      let t = Math.exp(-((v.y - gy) ** 2) / (2 * 1.6 * 1.6)) * ex * 1.1;                           // 橫向壓線
+      [[-18, gy], [18, gy]].forEach(([x, y]) => { t += 0.8 * Math.exp(-((v.x - x) ** 2 + (v.y - y) ** 2) / (2 * 2.2 * 2.2)); });
+      v.z += w * Math.min(t, 1.8);
+    } });
+    const strapGeo = new THREE.TorusGeometry(4 * C, 0.9 * C, 6, 16, Math.PI); strapGeo.scale(1, 1, 0.35);
+    [-1, 1].forEach(sd => {
+      const g = new THREE.Group(); g.position.set(sd * (bw / 2 + 0.3) * C, 38 * C, -9 * C); G.add(g);  // 軸在背墊底部後緣
+      const m = new THREE.Mesh(geo, cushion); m.position.set(0, bh / 2 * C, -bt / 2 * C); m.castShadow = m.receiveShadow = true; g.add(m);
+      const strap = new THREE.Mesh(strapGeo, cushion); strap.rotation.set(0, 0, Math.PI); strap.position.set(0, 1 * C, -(bt + 0.5) * C); g.add(strap);   // 布拉把（往下垂的半圈）
+      [-1, 1].forEach(k => { const arm = new THREE.Mesh(new THREE.BoxGeometry(1.2 * C, 16 * C, 3 * C), black); arm.position.set(k * 20 * C, -5 * C, 3 * C); arm.rotation.x = 0.35; g.add(arm); });   // 調動支架
+      const pieces = [m, strap, ...g.children.filter(o => o !== m && o !== strap)];
+      const mv = mover(g, k => { g.rotation.set(0.18, -sd * 0.05, 0); g.position.z = (-9 - 30 * k) * C; g.position.y = (38 + 7 * Math.sin(Math.PI * k)) * C; }, pieces);   // 五金連桿：先抬起約 7cm、往前送，再放下
+      mv.kind = 'room';                                                                              // 不受「櫃門：全開 / 全關」影響
+      g.userData.mover = mv; mv.apply(0);
+    });
+  }
 }
 itemEnd('沙發', __mSofa);
 
