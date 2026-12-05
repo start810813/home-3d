@@ -1394,6 +1394,28 @@ const __mSofa = itemMark();
 }
 itemEnd('沙發', __mSofa);
 
+// 2a. 餐櫃：城市家居「單門三抽餐櫃｜羊絨灰」寬 120 x 深 39.5 x 高 90（依商品圖）
+//     · 檯面厚 2.5、左右側板窄邊；正面左 2/3 三個等高抽屜（羊絨灰），右 1/3 單門（星空棕布紋，內 1 層隔板，鉸鍊在右側）
+//     · 抽屜上緣 45° 斜把手：每個門片 / 抽屜上方留約 3cm 凹縫可伸手
+//     · 原廠附可調圓鋁腳（高約 14），依使用者要求拿掉：櫃體直接落地，總高 76
+//     放在沙發東側（隔 2cm），長邊南北向、正面朝東對著廚具；面向它時抽屜在左（南）、門在右（北）；南端與沙發背對齊
+const __mSide = itemMark();
+{
+  const cashmere = new THREE.MeshStandardMaterial({ color: 0xd8d0c6, roughness: 0.62 });
+  const starBrown = new THREE.MeshStandardMaterial({ color: 0x9c918a, roughness: 0.8, normalMap: LINEN_NOR, normalScale: new THREE.Vector2(0.35, 0.35) });   // 布紋美耐板
+  const T = cm2px(1.6), G = cm2px(0.25), LEG = 0, TOPZ = 87.5 - 14, H = 90 - 14;   // 櫃腳拿掉：櫃體直接落地，總高 76
+  const xb = SOFA.x0 + cm2px(SOFA.w) + cm2px(2), xf = xb + cm2px(39.5), y2 = SOFA.back, y1 = y2 - cm2px(120);
+  const split = y2 - cm2px(79);                                                                  // 抽屜區（南 79cm）/ 門區（北）
+  solids.push(Object.assign([xb, y1, xf, y2], { top: H }));
+  carcass(xb, y1, xf - T, y2, LEG, TOPZ, cashmere, { face: 'x+', inner: cashmere, dividers: [split], shelves: [[50, y1, split]] });
+  box(xb, y1, xf, y2, TOPZ, H, cashmere);                                                        // 檯面
+  // 三抽（由下而上），每個抽屜上方留 3cm 凹縫當斜把手
+  [[LEG + 1.5, LEG + 22], [LEG + 25, LEG + 45.5], [LEG + 48.5, LEG + 69]].forEach(([z0, z1]) =>
+    drawer(xf - T, split + G, xf, y2 - T - G, z0, z1, cashmere, { out: 1, depth: 34, travel: 28, tray: cashmere }));
+  hingeDoor(xf - T, y1 + T + G, xf, split - G, LEG + 1.5, LEG + 69, starBrown, { hinge: 'min', out: 1 });
+}
+itemEnd('餐櫃', __mSide);
+
 // 把 build() 期間加進場景的物件與碰撞矩形收成一組，回傳 show(on)：隱藏時碰撞矩形也一起移出（麻將模式切換用）
 function grabGroup(build) {
   const n = scene.children.length, ns = solids.length;
@@ -1601,34 +1623,70 @@ function setMahjong(on) {
   b.textContent = `麻將：${on ? '開桌' : '收起'}`; b.classList.toggle('off', !on);
 }
 
-// 4. 隔間：上半玻璃透光隔間牆（x 236.8~369.5、y 492.9~500.9：客廳側牆面對齊後陽台西牆柱面 y 492.9，西端與短隔間西面對齊；西端先做 20cm 實牆垛，玻璃從 x 257 起；下段實牆 90cm + 長虹玻璃到 242cm（與穀倉門開口上緣齊）、黑色鋁框；242 以上輕隔間封到天花）
+// 4. 隔間：上半玻璃透光隔間牆（x 236.8~369.5、y 492.9~500.9：客廳側牆面對齊後陽台西牆柱面 y 492.9，西端與短隔間西面對齊；西端先做 20cm 實牆垛；下段實牆 90cm + 玻璃磚牆（19x19x8cm）5 x 7 顆到 230cm；230 以上輕隔間封到天花）
 //         + 8cm 輕隔間（x 369.5~377.7：房間側牆面貼平南側 RC 柱西面 x 369.5），把架高床區與冰箱 / 客廳分開
 {
-  const y1 = 492.9, y2 = 500.9, PIER = 236.8 + cm2px(20), xa = PIER, xb = 369.5, LOW = 90, GTOP = OPEN_TOP;
+  const y1 = 492.9, y2 = 500.9, PIER = 236.8 + cm2px(20), xa = PIER, xb = 369.5, LOW = 90;
   wall([236.8, y1, PIER, y2], mat.light);                                                    // 西端 20cm 輕隔間牆垛（穀倉門關門靠這裡、軌道與玻璃框也鎖在這段）
   box(xa, y1, xb, y2, 0, LOW, mat.light, { collide: true });
-  // 長虹玻璃（直紋壓花玻璃，紋距約 1.5cm）：直向條紋貼圖 + 法線貼圖做出凹凸，半透光、看不清後方
-  const fluted = (() => {
-    const N = 64, cMap = document.createElement('canvas'), cNor = document.createElement('canvas');
-    cMap.width = cNor.width = N; cMap.height = cNor.height = 4;
-    const gm = cMap.getContext('2d'), gn = cNor.getContext('2d');
-    for (let x = 0; x < N; x++) {
-      const t = (x + 0.5) / N * Math.PI * 2, v = Math.round(215 + 40 * Math.cos(t)), nx = Math.round((Math.sin(t) * 0.7 * 0.5 + 0.5) * 255);
-      gm.fillStyle = `rgb(${v},${v + 3},${v + 4})`; gm.fillRect(x, 0, 1, 4);
-      gn.fillStyle = `rgb(${nx},128,${Math.round(Math.sqrt(1 - (Math.sin(t) * 0.7) ** 2) * 127 + 128)})`; gn.fillRect(x, 0, 1, 4);
+  // 玻璃磚牆（19 x 19 x 8cm，灰縫 1cm → 每格 20cm）：5 列 x 7 排 = 寬 100、高 140，貼齊東端 RC 柱面，從 90cm 腰牆上方砌到 230；
+  //   多出來的寬度（約 10cm）併入西端牆垛、上方 230 以上輕隔間封到天花。
+  //   磚的樣式：全部鼠尾草綠霧面玻璃磚，表面細霧 / 淡水波兩種紋路隨機（固定亂數，每次載入一樣）
+  {
+    const MOD = 20, NX = 5, NY = 7, gx2 = xb, gx1 = xb - cm2px(MOD * NX), gz0 = LOW, gz1 = LOW + MOD * NY;
+    box(xa, y1, gx1, y2, LOW, gz1, mat.light, { collide: true });                             // 西端補牆
+    box(xa, y1, xb, y2, gz1, CEIL_H, mat.light);                                               // 上方輕隔間
+    // 程式產生的貼圖：起伏高度場 → 法線貼圖；map 畫出磚內側壁（四周一圈較亮的框 + 細深線），從正面看得到玻璃磚的厚度感
+    const heightTex = (fn, N = 128) => {
+      const c = document.createElement('canvas'); c.width = c.height = N; const g = c.getContext('2d'), im = g.createImageData(N, N), h = (x, y) => fn(((x % N) + N) % N / N, ((y % N) + N) % N / N);
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const dx = (h(x + 1, y) - h(x - 1, y)) * 2, dy = (h(x, y + 1) - h(x, y - 1)) * 2, l = Math.hypot(dx, dy, 1), i = (y * N + x) * 4;
+        im.data[i] = (-dx / l * 0.5 + 0.5) * 255; im.data[i + 1] = (dy / l * 0.5 + 0.5) * 255; im.data[i + 2] = (1 / l * 0.5 + 0.5) * 255; im.data[i + 3] = 255;
+      }
+      g.putImageData(im, 0, 0); return new THREE.CanvasTexture(c);
+    };
+    let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const waves = []; for (let i = 0; i < 9; i++) waves.push([1 + Math.floor(rnd() * 3), 1 + Math.floor(rnd() * 3), rnd() * 6.28, 0.5 + rnd()]);
+    const blobs = []; for (let i = 0; i < 26; i++) blobs.push([rnd(), rnd(), 0.06 + rnd() * 0.1, rnd() < 0.5 ? -1 : 1]);
+    const WAVY = heightTex((u, v) => blobs.reduce((a, [bx, by, r, sg]) => {                       // 不規則的水波起伏（隨機大小的圓丘，四方連續）
+      let dx = Math.abs(u - bx), dy = Math.abs(v - by); dx = Math.min(dx, 1 - dx); dy = Math.min(dy, 1 - dy);
+      return a + sg * Math.exp(-(dx * dx + dy * dy) / (2 * r * r));
+    }, 0) * 1.4);
+    const noise = []; for (let i = 0; i < 64 * 64; i++) noise.push(rnd());
+    const FROST = heightTex((u, v) => noise[(Math.floor(v * 64) % 64) * 64 + (Math.floor(u * 64) % 64)] * 0.35);
+    const rimMap = (() => {
+      const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+      g.fillStyle = '#ffffff'; g.fillRect(0, 0, 128, 128);
+      g.strokeStyle = 'rgba(255,255,255,1)'; g.fillStyle = 'rgba(205,210,205,1)';
+      g.fillRect(0, 0, 128, 7); g.fillRect(0, 121, 128, 7); g.fillRect(0, 0, 7, 128); g.fillRect(121, 0, 7, 128);   // 側壁（四周一圈）
+      g.strokeStyle = 'rgba(120,128,122,0.8)'; g.lineWidth = 1.2; g.strokeRect(7.5, 7.5, 113, 113);                   // 側壁與正面交界細線
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+    })();
+    const TYPES = [                                                                             // 全部鼠尾草綠霧面（使用者指定），只用表面紋路與深淺做出些微變化
+      { color: 0xd3ddcc, nor: FROST, ns: 0.6, rough: 0.6, op: 0.84 },                          // 細霧面
+      { color: 0xdae3d4, nor: WAVY, ns: 0.45, rough: 0.55, op: 0.86 },                           // 霧面帶淡淡水波
+      { color: 0xcfdac8, nor: FROST, ns: 0.4, rough: 0.55, op: 0.86 },                         // 霧面（較密）
+    ].map(o => new THREE.MeshStandardMaterial({ color: o.color, map: rimMap, normalMap: o.nor, normalScale: new THREE.Vector2(o.ns, o.ns), roughness: o.rough, transparent: true, opacity: o.op, depthWrite: false, side: THREE.DoubleSide }));
+    // 白色霧面磚（與鼠尾草綠霧面混搭）：表面細霧 / 淡水波兩種紋路
+    const WHITES = [
+      { color: 0xf4f4f0, nor: FROST, ns: 0.6, rough: 0.6, op: 0.84 },
+      { color: 0xf2f3ef, nor: WAVY, ns: 0.45, rough: 0.55, op: 0.86 },
+    ].map(o => new THREE.MeshStandardMaterial({ color: o.color, map: rimMap, normalMap: o.nor, normalScale: new THREE.Vector2(o.ns, o.ns), roughness: o.rough, transparent: true, opacity: o.op, depthWrite: false, side: THREE.DoubleSide }));
+    // 排列（由上而下，C = 白色霧面、S = 鼠尾草綠霧面）：右上角白色、沿對角線往左下階梯式收掉，交界處零星散落幾顆，像光從右上灑進來；
+    // 下面兩排（約 90~130cm，貼著沙發背）全綠，顏色在下方收穩
+    const PATTERN = ['SCCCC', 'SSCCC', 'CSSCC', 'SSSSC', 'SSCSS', 'SSSSS', 'SSSSS'];
+    const blockGeo = new RoundedBoxGeometry(cm2m(19), cm2m(19), px2m(y2 - y1) - 0.004, 2, cm2m(0.8));
+    for (let i = 0; i < NX; i++) for (let j = 0; j < NY; j++) {
+      const m = new THREE.Mesh(blockGeo, (PATTERN[NY - 1 - j][i] === 'C' ? WHITES : TYPES)[Math.floor(rnd() * 2)]);
+      m.position.set(px2m(gx1 + cm2px(MOD * i + MOD / 2) - ORIGIN.x), cm2m(gz0 + MOD * j + MOD / 2), px2m((y1 + y2) / 2 - ORIGIN.y));
+      scene.add(m);
     }
-    const reps = (xb - xa) * CM_PER_PX / 1.5;
-    const tex = (c, srgb) => { const t = new THREE.CanvasTexture(c); if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(reps, 1); return t; };
-    return new THREE.MeshStandardMaterial({ color: 0xe9f0f2, map: tex(cMap, true), normalMap: tex(cNor, false), normalScale: new THREE.Vector2(1.2, 1.2),
-      transparent: true, opacity: 0.72, roughness: 0.3, depthWrite: false });
-  })();
-  box(xa, y1 + cm2px(1), xb, y2 - cm2px(1), LOW, GTOP, fluted);
-  box(xa, y1, xb, y2, GTOP, CEIL_H, mat.light);                                               // 玻璃上方輕隔間
-  const f = cm2px(2.5);
-  box(xa, y1, xb, y2, LOW, LOW + 3, aluFrame);                                                // 下框
-  box(xa, y1, xb, y2, GTOP - 3, GTOP, aluFrame);                                              // 上框
-  const n = Math.round((xb - xa) * CM_PER_PX / 75);
-  for (let i = 0; i <= n; i++) { const x = xa + (xb - xa) * i / n; box(Math.max(xa, x - f / 2), y1, Math.min(xb, x + f / 2), y2, LOW, GTOP, aluFrame); }
+    // 灰縫（白色水泥，1cm）：橫縫 + 直縫，略內縮 3mm（磚面比灰縫凸一點）
+    const grout = new THREE.MeshStandardMaterial({ color: 0xe9e6df, roughness: 0.9 }), gi = cm2px(0.3);
+    for (let j = 0; j <= NY; j++) { const z = gz0 + MOD * j; box(gx1, y1 + gi, gx2, y2 - gi, Math.max(gz0, z - 0.5), Math.min(gz1, z + 0.5), grout); }
+    for (let i = 0; i <= NX; i++) { const x = gx1 + cm2px(MOD * i); box(Math.max(gx1, x - cm2px(0.5)), y1 + gi, Math.min(gx2, x + cm2px(0.5)), y2 - gi, gz0, gz1, grout); }
+    solids.push([gx1, y1, gx2, y2]);                                                           // 玻璃磚牆擋住通行
+  }
   wall([369.5, 492.9, 377.7, 592.4], mat.light);
 }
 
@@ -1710,16 +1768,42 @@ function setMahjong(on) {
   });
 }
 
-// 6. 冰箱：RC 柱北側凹處（x 377.7~451.1，隔間外移後寬約 72cm，凹處深約 97cm），寬 70 x 深 68 x 高 180，往外挪：門面離櫃面（y 492.9）退 2cm，背後留約 27cm 走管線 / 散熱
+// 6. 冰箱：LG GN-BF330BE 332 公升智慧變頻雙門冰箱（下冷凍）｜雪霧白：寬 60 x 高 172 x 深 72（含門）
+//    RC 柱北側凹處（x 377.7~451.1，寬約 72cm）置中；門面離櫃面（y 492.9）退 2cm
+//    外觀依官網圖：門片雪霧白亮面玻璃、機身側板深灰鋼板；上下門之間一條黑色橫帶（隱藏式把手凹槽），冷藏門側緣（開門側）上段有直向隱藏把手
+//    兩門都是鉸鍊門、鉸鍊在右（面向冰箱時；= 西側），往外開 120°
+//    冷藏室：頂部 LED、3 層玻璃層板、底部 1 個蔬果室抽屜；門內 3 個透明門籃｜冷凍室：2 個透明抽屜
 {
-  const xc = (377.7 + 451.1) / 2, x1 = xc - cm2px(35), x2 = xc + cm2px(35), y1 = 492.9 + cm2px(2), y2 = y1 + cm2px(68);
-  const shell = new THREE.MeshStandardMaterial({ color: 0xe9e9e6, roughness: 0.3 });
-  box(x1, y1 + cm2px(2), x2, y2, 0, 180, shell, { collide: true });
-  box(x1, y1, x2, y1 + cm2px(2.2), 112, 179.7, shell);                                        // 冷藏門
-  box(x1, y1, x2, y1 + cm2px(2.2), 1, 111.6, shell);                                          // 冷凍門
-  box(x1, y1 - cm2px(0.3), x2, y1, 111.6, 112, new THREE.MeshStandardMaterial({ color: 0x9a9a98 }));
-  box(x2 - cm2px(6), y1 - cm2px(2.5), x2 - cm2px(4), y1, 125, 165, cab.steel);                 // 把手
-  box(x2 - cm2px(6), y1 - cm2px(2.5), x2 - cm2px(4), y1, 70, 105, cab.steel);
+  const xc = (377.7 + 451.1) / 2, x1 = xc - cm2px(30), x2 = xc + cm2px(30), y1 = 492.9 + cm2px(2), DT = cm2px(5), yb = y1 + DT, y2 = y1 + cm2px(72);
+  const FOOT = 2, TOP = 172, FZ = 57, BAND = 62;                                              // 冷凍門 FOOT~FZ、黑帶 FZ~BAND、冷藏門 BAND~TOP
+  const glass = new THREE.MeshStandardMaterial({ color: 0xf2ede5, roughness: 0.05 });          // 雪霧白玻璃門（亮面，有環境反射）
+  const sideM = new THREE.MeshStandardMaterial({ color: 0x66686c, roughness: 0.4, metalness: 0.5 });   // 機身深灰鋼板
+  const black = new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.25 });
+  const liner = new THREE.MeshStandardMaterial({ color: 0xf4f5f5, roughness: 0.4 });          // 內膽白
+  const clear = new THREE.MeshStandardMaterial({ color: 0xe8f0f2, roughness: 0.1, transparent: true, opacity: 0.35, depthWrite: false });   // 透明層板 / 抽屜 / 門籃
+  solids.push([x1, y1, x2, y2]);
+  // 機身：兩側 + 頂 + 背為深灰鋼板，內膽白色
+  carcass(x1 + cm2px(0.3), yb, x2 - cm2px(0.3), y2 - cm2px(0.3), FOOT, TOP - 0.3, liner, { face: 'y-', inner: liner, shelves: [[FZ - 1, x1, x2]], T: 3 });   // 內膽（白）
+  box(x1, yb, x1 + cm2px(0.3), y2, FOOT, TOP, sideM); box(x2 - cm2px(0.3), yb, x2, y2, FOOT, TOP, sideM);   // 外殼側板（深灰鋼板）
+  box(x1, yb, x2, y2, TOP - 0.3, TOP, sideM); box(x1, y2 - cm2px(0.3), x2, y2, FOOT, TOP, sideM);          // 頂板、背板
+  box(x1 + cm2px(3), yb, x2 - cm2px(3), yb + cm2px(1), FZ - 1, BAND + 0.5, black);           // 中隔前緣（黑帶後方）
+  [[x1 + cm2px(4), y2 - cm2px(6)], [x2 - cm2px(4), y2 - cm2px(6)], [x1 + cm2px(4), yb + cm2px(4)], [x2 - cm2px(4), yb + cm2px(4)]]
+    .forEach(([lx, ly]) => cyl(lx, ly, 1.4, 0, FOOT, black));                                  // 調整腳
+  // 冷藏室內：3 層玻璃層板、蔬果室抽屜、頂部 LED
+  [95, 118, 141].forEach(z => box(x1 + cm2px(3), yb + cm2px(1.5), x2 - cm2px(3), y2 - cm2px(6), z, z + 0.5, clear));
+  box(x1 + cm2px(4), yb + cm2px(1), x2 - cm2px(4), y2 - cm2px(8), BAND + 1, BAND + 20, clear); // 蔬果室
+  box(x1 + cm2px(3), yb + cm2px(1.5), x2 - cm2px(3), yb + cm2px(5), TOP - 6, TOP - 5, glow);  // 頂部 LED
+  // 冷凍室內：2 個透明抽屜
+  [[FOOT + 5, FOOT + 24], [FOOT + 26, FZ - 4]].forEach(([z0, z1]) => box(x1 + cm2px(4), yb + cm2px(1), x2 - cm2px(4), y2 - cm2px(8), z0, z1, clear));
+  // 門：鉸鍊在西側（x1），往外（-y）開 120°
+  const fridgeDoor = hingeDoor(x1, y1, x2, yb, BAND, TOP, glass, { hinge: 'min', out: -1, angle: 120 });
+  const freezerDoor = hingeDoor(x1, y1, x2, yb, FOOT + 0.5, FZ, glass, { hinge: 'min', out: -1, angle: 120 });
+  addToDoor(fridgeDoor, x2 - cm2px(1.2), y1 + cm2px(0.5), x2, yb - cm2px(0.5), 120, 160, black);   // 冷藏門開門側的直向隱藏把手
+  addToDoor(fridgeDoor, x1 + cm2px(2), yb, x2 - cm2px(2), yb + cm2px(0.5), BAND + 1, TOP - 1, liner);   // 門內襯
+  [80, 110, 140].forEach(z => addToDoor(fridgeDoor, x1 + cm2px(5), yb + cm2px(0.5), x2 - cm2px(5), yb + cm2px(9), z, z + 8, clear));   // 門籃 x3
+  addToDoor(freezerDoor, x1 + cm2px(2), yb, x2 - cm2px(2), yb + cm2px(0.5), FOOT + 1.5, FZ - 1, liner);
+  // 上下門之間的黑色橫帶（把手凹槽）
+  box(x1, y1 + cm2px(1.2), x2, yb, FZ, BAND, black);
 }
 
 // 6b. 冰箱上方吊櫃：白色，填滿凹處寬（x 377.7~451.1，約 72cm）、加深到整個凹處（約 97cm，正面齊隔間牆 / 柱面 y 492.9）、高 185~245；
